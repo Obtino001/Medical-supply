@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   IconArrowLeft,
@@ -71,6 +71,13 @@ export default function ImportWizard() {
     mfrMappings: CatalogManufacturerMapping[]
   } | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const catalogFetchingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const toastRef = useRef(toast)
+  toastRef.current = toast
+  const mfrMappingsRef = useRef(manufacturerMappings)
+  mfrMappingsRef.current = manufacturerMappings
   const [rejections, setRejections] = useState<CatalogRejection[]>([])
   const [matches, setMatches] = useState<Map<number, RowMatch>>(new Map())
   const [matchProgress, setMatchProgress] = useState<MatchProgress | null>(null)
@@ -200,12 +207,20 @@ export default function ImportWizard() {
     toast('ok', `Set ${count} missing price row${count === 1 ? '' : 's'} to TP (Trade Price)`)
   }
 
-  // Preload catalogue matching metadata in background as soon as user enters Step 2 (file upload)
   useEffect(() => {
-    if (step < 1 || catalog || catalogLoading) return
-    let active = true
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      catalogFetchingRef.current = false
+    }
+  }, [])
+
+  const loadCatalogMetadata = useCallback(() => {
+    if (catalogFetchingRef.current) return
+    catalogFetchingRef.current = true
     setCatalogLoading(true)
-    ;(async () => {
+    setCatalogError(null)
+    void (async () => {
       try {
         const [ids, dec, rej, aliases] = await Promise.all([
           fetchAll<CatalogIdentifier>((a, b) => supabase.from('product_identifiers').select('product_id,kind,value,shop_id').range(a, b)),
@@ -213,17 +228,29 @@ export default function ImportWizard() {
           fetchAll<CatalogRejection>((a, b) => supabase.from('match_rejections').select('shop_id,source_key,product_id').range(a, b)),
           fetchAll<CatalogAlias>((a, b) => supabase.from('product_aliases').select('product_id,shop_id,title').range(a, b)),
         ])
-        if (active) setCatalog({ ids, dec, rej, aliases, mfrMappings: manufacturerMappings })
+        if (mountedRef.current) {
+          setCatalog({ ids, dec, rej, aliases, mfrMappings: mfrMappingsRef.current })
+          setCatalogError(null)
+        }
       } catch (e) {
-        if (active) toast('err', (e as Error).message)
+        const msg = (e as Error).message || 'Could not load shared catalog & saved aliases.'
+        if (mountedRef.current) {
+          setCatalogError(msg)
+          toastRef.current('err', msg)
+        }
       } finally {
-        if (active) setCatalogLoading(false)
+        catalogFetchingRef.current = false
+        if (mountedRef.current) setCatalogLoading(false)
       }
     })()
-    return () => {
-      active = false
-    }
-  }, [step, catalog, catalogLoading, manufacturerMappings, toast])
+  }, [])
+
+  // Preload catalogue matching metadata in background as soon as user enters Step 2 (file upload).
+  // Important: keep `catalogLoading` out of deps so flipping loading=true never cancels its own effect cleanup.
+  useEffect(() => {
+    if (step < 1 || catalog || catalogError || catalogFetchingRef.current) return
+    loadCatalogMetadata()
+  }, [step, catalog, catalogError, loadCatalogMetadata])
 
   const index = useMemo(
     () =>
@@ -249,6 +276,7 @@ export default function ImportWizard() {
     matchKey.current = key
 
     const ac = new AbortController()
+    let completed = false
     setMatchProgress({ processed: 0, total: built.rows.length, pct: 0 })
     void runMatchingAsync(
       built.rows,
@@ -260,6 +288,7 @@ export default function ImportWizard() {
       ac.signal,
     ).then((fresh) => {
       if (ac.signal.aborted) return
+      completed = true
       setMatchProgress(null)
       setMatches((prev) => {
         if (prev.size === 0) return fresh
@@ -275,7 +304,10 @@ export default function ImportWizard() {
         return merged
       })
     })
-    return () => ac.abort()
+    return () => {
+      ac.abort()
+      if (!completed && matchKey.current === key) matchKey.current = ''
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [built, index, step, shopId, rowOverrides])
 
@@ -952,16 +984,27 @@ export default function ImportWizard() {
           </div>
 
           {reviewTab === 'matching' ? (
-            !index || matchProgress || (importable.length > 0 && matches.size === 0) ? (
+            !index && catalogError ? (
+              <Card className="space-y-3 !p-4">
+                <ErrorBox>Could not load shared catalog &amp; saved aliases: {catalogError}</ErrorBox>
+                <div>
+                  <Button small onClick={loadCatalogMetadata} disabled={catalogLoading}>
+                    {catalogLoading ? 'Retrying…' : 'Retry loading catalog'}
+                  </Button>
+                </div>
+              </Card>
+            ) : !index || matchProgress || (importable.length > 0 && matches.size === 0) ? (
               <Card className="space-y-2.5 !p-4">
                 <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
                   <span className="font-medium text-[var(--text-primary)]">
                     {!index
-                      ? 'Loading shared catalog & saved aliases…'
+                      ? catalogLoading
+                        ? 'Loading shared catalog & saved aliases…'
+                        : 'Preparing shared catalog…'
                       : `Matching products (${matchProgress?.processed ?? 0} / ${matchProgress?.total ?? importable.length})…`}
                   </span>
                   <span className="tabular-nums font-semibold text-[var(--color-primary)]">
-                    {matchProgress ? `${matchProgress.pct}%` : '…'}
+                    {matchProgress ? `${matchProgress.pct}%` : catalogLoading ? 'Syncing…' : '…'}
                   </span>
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
