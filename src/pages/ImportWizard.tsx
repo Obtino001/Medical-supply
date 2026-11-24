@@ -18,10 +18,22 @@ import { ShopForm } from '../components/ShopForm'
 import { WishlistToggle } from '../components/WishlistToggle'
 import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Pagination, Select, Spinner, Stat, cx, fmtDate, rs, useToast } from '../components/ui'
 import { ADDITIONAL_FIELDS, DEFAULT_OPTIONS, REQUIRED_FIELDS, suggestMapping, type ImportOptions, type Mapping } from '../lib/columns'
+import { cleanupSupersededShopRecordsFallback } from '../lib/actions'
 import { useData } from '../lib/data'
 import { download, toCsv, toMatrix } from '../lib/exporter'
 import { buildRows, detectColumns, detectHeaderRow, detectSideBySide, errorReportRows, getHeaders, type BuiltRow, type RowKind, type RowOverride } from '../lib/importBuild'
-import { buildCommitPayload, defaultChoice, runMatchingAsync, type Choice, type MatchProgress, type RowMatch } from '../lib/importPlan'
+import {
+  buildCommitPayload,
+  defaultChoice,
+  extractImportedIdentitiesFromPayload,
+  findSupersededRecordIds,
+  runMatchingAsync,
+  type Choice,
+  type MatchProgress,
+  type RowMatch,
+  type ShopPriceRecordLite,
+  type SurveyReplaceMode,
+} from '../lib/importPlan'
 import {
   buildIndex,
   confidenceToMatchLevel,
@@ -42,7 +54,7 @@ const STEPS = ['Shop', 'Survey & file', 'Preview & map', 'Validate & confirm']
 const today = () => new Date().toISOString().slice(0, 10)
 
 export default function ImportWizard() {
-  const { shops, products, productMap, reload, settings, policy, manufacturerMappings } = useData()
+  const { shops, products, productMap, current, history, review, reload, settings, policy, manufacturerMappings } = useData()
   const [params] = useSearchParams()
   const toast = useToast()
   const [step, setStep] = useState(0)
@@ -50,6 +62,7 @@ export default function ImportWizard() {
   const [addingShop, setAddingShop] = useState(false)
   const [surveyDate, setSurveyDate] = useState(today())
   const [notes, setNotes] = useState('')
+  const [replaceMode, setReplaceMode] = useState<SurveyReplaceMode>('duplicates')
   const [file, setFile] = useState<ParsedGrid | null>(null)
   const [fileErr, setFileErr] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
@@ -93,7 +106,15 @@ export default function ImportWizard() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const matchKey = useRef('')
   const [commitErr, setCommitErr] = useState<string | null>(null)
-  const [result, setResult] = useState<{ imported: number; skipped: number; errors: number; new_products: number; survey_id: string } | null>(null)
+  const [result, setResult] = useState<{
+    imported: number
+    skipped: number
+    errors: number
+    new_products: number
+    survey_id: string
+    replaced_old?: number
+    replacePermissionNote?: string
+  } | null>(null)
 
   const activeShops = useMemo(() => shops.filter((s) => s.status === 'active'), [shops])
   const shop = shops.find((s) => s.id === shopId)
@@ -366,12 +387,40 @@ export default function ImportWizard() {
     window.scrollTo({ top: 0 })
   }
 
+  // Existing price records for the chosen shop (deduped across current, review, and history for live preview)
+  const existingShopRecords = useMemo(() => {
+    if (!shopId) return []
+    const byId = new Map<string, ShopPriceRecordLite>()
+    for (const r of current) {
+      if (r.shop_id === shopId) byId.set(r.id, r)
+    }
+    for (const r of review) {
+      if (r.shop_id === shopId && !byId.has(r.id)) byId.set(r.id, r)
+    }
+    for (const r of history) {
+      if (r.shop_id === shopId && !byId.has(r.id)) {
+        byId.set(r.id, { id: r.id, shop_id: r.shop_id, product_id: r.product_id })
+      }
+    }
+    return [...byId.values()]
+  }, [shopId, current, review, history])
+
   // Memoize payload summary calculation so scrolling/pagination never recomputes it
   const builtCommitPayload = useMemo(
     () => (step === 3 && built && matches.size > 0 ? buildCommitPayload(built.rows, matches, products, index ?? undefined) : null),
     [step, built, matches, products, index],
   )
   const commitSummary = builtCommitPayload?.summary ?? null
+
+  const previewReplacedCount = useMemo(() => {
+    if (!builtCommitPayload || existingShopRecords.length === 0 || replaceMode === 'none') return 0
+    return findSupersededRecordIds({
+      existingRecords: existingShopRecords,
+      shopId,
+      replaceMode,
+      importedRows: extractImportedIdentitiesFromPayload(builtCommitPayload.rows),
+    }).length
+  }, [builtCommitPayload, existingShopRecords, shopId, replaceMode])
 
   const commit = async () => {
     if (!built || !file || busy) return
@@ -382,22 +431,63 @@ export default function ImportWizard() {
       const payload = builtCommitPayload ?? buildCommitPayload(built.rows, matches, products, index ?? undefined)
       setCommitStage(`Saving ${payload.summary.imported} price records…`)
       const { data, error } = await supabase.rpc('commit_import', {
-        p_job: { shop_id: shopId, survey_date: surveyDate, survey_notes: notes.trim() || null, filename: file.filename, file_hash: file.hash, file_size: file.size, mapping, options },
+        p_job: {
+          shop_id: shopId,
+          survey_date: surveyDate,
+          survey_notes: notes.trim() || null,
+          filename: file.filename,
+          file_hash: file.hash,
+          file_size: file.size,
+          replace_mode: replaceMode,
+          mapping,
+          options,
+        },
         p_rows: payload.rows,
         p_new_products: payload.newProducts,
         p_decisions: payload.decisions,
       })
       if (error) throw new Error(error.message)
-      const res = data as { imported: number; skipped: number; errors: number; new_products: number; survey_id: string }
+      const res = data as {
+        import_job_id?: string
+        imported: number
+        skipped: number
+        errors: number
+        new_products: number
+        survey_id: string
+        replaced_old?: number
+      }
+
+      let replacedOld = typeof res.replaced_old === 'number' ? res.replaced_old : 0
+      let replacePermissionNote: string | undefined
+      if (typeof res.replaced_old !== 'number' && replaceMode !== 'none' && res.import_job_id) {
+        setCommitStage('Removing superseded old shop items…')
+        const fb = await cleanupSupersededShopRecordsFallback({
+          shopId,
+          excludeJobId: res.import_job_id,
+          replaceMode,
+          payloadRows: payload.rows,
+        })
+        replacedOld = fb.removed
+        if (fb.permissionBlocked) {
+          replacePermissionNote =
+            'New items imported, but partner accounts need migration 0005_survey_replace_duplicates.sql in Supabase to auto-remove older shop items.'
+        }
+      }
+
       setCommitStage('Saving mapping presets…')
       const postTasks: PromiseLike<unknown>[] = []
       if (savePreset) postTasks.push(supabase.from('import_mapping_presets').upsert({ shop_id: shopId, mapping, options }, { onConflict: 'shop_id' }))
       if (rejections.length) postTasks.push(supabase.from('match_rejections').upsert(rejections, { onConflict: 'workspace_id,shop_id,source_key,product_id', ignoreDuplicates: true }))
       if (postTasks.length) await Promise.all(postTasks)
-      setResult(res)
+      setResult({ ...res, replaced_old: replacedOld, replacePermissionNote })
       setBusy(false)
       setCommitStage(null)
-      toast('ok', `Imported ${res.imported} price records — syncing workspace in background`)
+      toast(
+        'ok',
+        replacedOld > 0
+          ? `Imported ${res.imported} items & removed ${replacedOld} old duplicate${replacedOld === 1 ? '' : 's'} — syncing in background`
+          : `Imported ${res.imported} price records — syncing workspace in background`,
+      )
       // Run full workspace reload asynchronously in background without blocking the completion screen
       void reload()
     } catch (e) {
@@ -421,10 +511,16 @@ export default function ImportWizard() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Stat label="Price records imported" value={result.imported} tone="green" />
+          <Stat label="Old items removed" value={result.replaced_old ?? 0} tone={(result.replaced_old ?? 0) > 0 ? 'blue' : undefined} />
           <Stat label="New products created" value={result.new_products} />
           <Stat label="Rows skipped" value={result.skipped} />
-          <Stat label="Rows with errors" value={result.errors} tone={result.errors ? 'amber' : undefined} />
+          {result.errors > 0 && <Stat label="Rows with errors" value={result.errors} tone="amber" />}
         </div>
+        {result.replacePermissionNote && (
+          <div className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3 py-2 text-xs text-[var(--color-warning-text)]">
+            {result.replacePermissionNote}
+          </div>
+        )}
         <div className="flex flex-wrap gap-2 pt-1">
           <Link to="/compare"><Button>Compare prices</Button></Link>
           <Link to="/orders"><Button variant="secondary">Create purchase order</Button></Link>
@@ -660,11 +756,57 @@ export default function ImportWizard() {
           {reading && <Spinner label="Reading price list file…" />}
           {fileErr && <ErrorBox>{fileErr}</ErrorBox>}
 
+          {existingShopRecords.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--text-primary)] sm:text-[13px]">
+                  Old survey items at {shop?.name} ({existingShopRecords.length.toLocaleString()} existing)
+                </span>
+                <Badge tone="blue">
+                  {replaceMode === 'duplicates'
+                    ? 'Replace duplicates only'
+                    : replaceMode === 'all'
+                      ? 'Replace all old items'
+                      : 'Keep history'}
+                </Badge>
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-3">
+                {(
+                  [
+                    ['duplicates', 'Replace duplicates only', 'Remove old records only for duplicate items in this list; keep other items'],
+                    ['all', 'Replace entire shop list', 'Remove all previous items for this shop and keep only this new list'],
+                    ['none', 'Keep all history', 'Append new items without removing older shop records'],
+                  ] as const
+                ).map(([modeKey, label, hint]) => (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    onClick={() => setReplaceMode(modeKey)}
+                    className={cx(
+                      'rounded-lg border px-2.5 py-2 text-left transition-colors',
+                      replaceMode === modeKey
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary-light)]/60 text-[var(--text-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                    )}
+                  >
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">{label}</div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">{hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {dupJob && (
             <div className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3.5 text-sm text-[var(--text-primary)]">
               <div className="font-medium text-[var(--color-warning-text)]">This exact file was already imported for this shop</div>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                {dupJob.filename} · imported on {fmtDate(dupJob.created_at)}. Importing again creates a second set of price records.
+                {dupJob.filename} · imported on {fmtDate(dupJob.created_at)}.{' '}
+                {replaceMode === 'duplicates'
+                  ? 'Re-importing will remove old duplicate records for this shop and save fresh rates.'
+                  : replaceMode === 'all'
+                    ? 'Re-importing will replace all old items at this shop.'
+                    : 'Importing again creates an additional set of price records.'}
               </p>
               <label className="mt-2.5 flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] sm:text-sm">
                 <input type="checkbox" checked={allowDup} onChange={(e) => setAllowDup(e.target.checked)} />
@@ -932,6 +1074,40 @@ export default function ImportWizard() {
                 tone={built.stats.invalid ? 'amber' : undefined}
               />
             </div>
+
+            {existingShopRecords.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs">
+                <div className="min-w-0 text-[var(--text-secondary)]">
+                  {replaceMode === 'duplicates' ? (
+                    <span>
+                      <b className="font-semibold text-[var(--text-primary)]">Replace duplicates only:</b>{' '}
+                      {previewReplacedCount > 0
+                        ? `${previewReplacedCount.toLocaleString()} old duplicate record${previewReplacedCount === 1 ? '' : 's'} at ${shop?.name} will be removed and replaced with new rates.`
+                        : `any prior duplicate records at ${shop?.name} matching this list will be removed automatically.`}
+                    </span>
+                  ) : replaceMode === 'all' ? (
+                    <span>
+                      <b className="font-semibold text-[var(--text-primary)]">Replace entire shop list:</b> all{' '}
+                      {existingShopRecords.length.toLocaleString()} existing item{existingShopRecords.length === 1 ? '' : 's'} at {shop?.name} will be removed so only this new survey stays.
+                    </span>
+                  ) : (
+                    <span>
+                      <b className="font-semibold text-[var(--text-primary)]">Keep history:</b> existing records at {shop?.name} stay untouched.
+                    </span>
+                  )}
+                </div>
+                <Select
+                  aria-label="Old survey items handling"
+                  value={replaceMode}
+                  onChange={(e) => setReplaceMode(e.target.value as SurveyReplaceMode)}
+                  className="!min-h-8 sm:!w-56 text-xs"
+                >
+                  <option value="duplicates">Replace duplicates only (Recommended)</option>
+                  <option value="all">Replace entire shop list</option>
+                  <option value="none">Keep all history</option>
+                </Select>
+              </div>
+            )}
 
             {built.stats.invalid > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--text-primary)]">

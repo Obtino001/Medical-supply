@@ -1,5 +1,11 @@
 // Mutations shared by several pages. All of them write to the shared database; RLS enforces who may do what.
 import { extractCompanyFromTitle, resolveCanonicalCompany, type CompanySuggestion, type DuplicateProductGroup } from './companies'
+import {
+  extractImportedIdentitiesFromPayload,
+  findSupersededRecordIds,
+  type ShopPriceRecordLite,
+  type SurveyReplaceMode,
+} from './importPlan'
 import { titlePatternKey } from './matching'
 import { parseTitle, identityKey, normalizeCountryOfOrigin } from './productParse'
 import { calculateEffectiveCost, parseOfferRateCell, type CostResult } from './scheme'
@@ -556,4 +562,53 @@ export async function mergeDuplicateProductGroups(
   }
 
   return { mergedGroups, removedProducts }
+}
+
+/**
+ * Fallback cleanup used only if the database hasn't executed migration `0005_survey_replace_duplicates.sql` yet.
+ * Deletes prior superseded `price_records` for `shopId` excluding `excludeJobId` so duplicate shop items are replaced cleanly.
+ */
+export async function cleanupSupersededShopRecordsFallback(params: {
+  shopId: string
+  excludeJobId: string
+  replaceMode: SurveyReplaceMode
+  payloadRows: Record<string, unknown>[]
+}): Promise<{ removed: number; permissionBlocked: boolean }> {
+  const { shopId, excludeJobId, replaceMode, payloadRows } = params
+  if (!shopId || !excludeJobId || replaceMode === 'none') {
+    return { removed: 0, permissionBlocked: false }
+  }
+
+  const shopRecs = await fetchAll<ShopPriceRecordLite>((a, b) =>
+    supabase
+      .from('price_records')
+      .select('id,shop_id,product_id,original_title,original_code,import_job_id')
+      .eq('shop_id', shopId)
+      .or(`import_job_id.is.null,import_job_id.neq.${excludeJobId}`)
+      .range(a, b),
+  )
+
+  const importedRows = extractImportedIdentitiesFromPayload(payloadRows)
+  const targetIds = findSupersededRecordIds({
+    existingRecords: shopRecs,
+    shopId,
+    replaceMode,
+    importedRows,
+    excludeJobId,
+  })
+  if (targetIds.length === 0) return { removed: 0, permissionBlocked: false }
+
+  let removed = 0
+  for (let i = 0; i < targetIds.length; i += 200) {
+    const chunk = targetIds.slice(i, i + 200)
+    const { error } = await supabase.from('price_records').delete().in('id', chunk)
+    if (error) {
+      if (/row-level security|permission/i.test(error.message)) {
+        return { removed, permissionBlocked: true }
+      }
+      throw new Error(error.message)
+    }
+    removed += chunk.length
+  }
+  return { removed, permissionBlocked: false }
 }

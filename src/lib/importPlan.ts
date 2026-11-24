@@ -9,7 +9,8 @@ import {
   type MatchIndex,
   type MatchResult,
 } from './matching'
-import { identityKey } from './productParse'
+import { identityKey, sourceKey } from './productParse'
+import { normalizeForSearch } from './search'
 
 export type Choice =
   | { action: 'use'; productId: string }
@@ -266,4 +267,98 @@ export function buildCommitPayload(
   }
   summary.newProducts = newByKey.size
   return { rows: outRows, newProducts: [...newByKey.values()], decisions: [...decisionsByKey.values()], summary }
+}
+
+export type SurveyReplaceMode = 'duplicates' | 'all' | 'none'
+
+export interface ShopPriceRecordLite {
+  id: string
+  shop_id: string
+  product_id: string | null
+  original_title?: string | null
+  original_code?: string | null
+  import_job_id?: string | null
+}
+
+export interface ImportedRowIdentity {
+  productId: string | null
+  title: string
+  code: string | null
+  sourceKey: string
+}
+
+/** Extract normalized item identities for all importable rows in a commit payload. */
+export function extractImportedIdentitiesFromPayload(payloadRows: Record<string, unknown>[]): ImportedRowIdentity[] {
+  const out: ImportedRowIdentity[] = []
+  for (const r of payloadRows) {
+    if (r.status !== 'import') continue
+    const title = String(r.original_title ?? '').trim()
+    const code = r.original_code ? String(r.original_code).trim() : null
+    const pid = r.product_id ? String(r.product_id) : null
+    const sk = r.source_key ? String(r.source_key) : sourceKey(code, title)
+    out.push({ productId: pid, title, code, sourceKey: sk })
+  }
+  return out
+}
+
+/**
+ * Determine which existing `price_records` rows belonging to `shopId` should be removed
+ * when a new survey is imported:
+ * - `'duplicates'` (default): remove prior records at the SAME shop matching any imported product_id,
+ *   sourceKey (code/title), or normalized title — leaving non-duplicate shop items & other shops intact.
+ * - `'all'`: remove all prior records at `shopId`.
+ * - `'none'`: keep all historical records untouched.
+ */
+export function findSupersededRecordIds(params: {
+  existingRecords: ShopPriceRecordLite[]
+  shopId: string
+  replaceMode: SurveyReplaceMode
+  importedRows: ImportedRowIdentity[]
+  excludeJobId?: string | null
+}): string[] {
+  const { existingRecords, shopId, replaceMode, importedRows, excludeJobId } = params
+  if (!shopId || replaceMode === 'none') return []
+
+  const shopRecords = existingRecords.filter(
+    (r) => r.shop_id === shopId && (!excludeJobId || r.import_job_id !== excludeJobId),
+  )
+  if (shopRecords.length === 0) return []
+  if (replaceMode === 'all') return shopRecords.map((r) => r.id)
+
+  const impProdIds = new Set<string>()
+  const impSourceKeys = new Set<string>()
+  const impNormTitles = new Set<string>()
+
+  for (const r of importedRows) {
+    if (r.productId) impProdIds.add(r.productId)
+    if (r.sourceKey) impSourceKeys.add(r.sourceKey)
+    if (r.title) {
+      impSourceKeys.add(sourceKey(r.code, r.title))
+      const nt = normalizeForSearch(r.title)
+      if (nt) impNormTitles.add(nt)
+    }
+  }
+
+  const removeIds: string[] = []
+  for (const rec of shopRecords) {
+    if (rec.product_id && impProdIds.has(rec.product_id)) {
+      removeIds.push(rec.id)
+      continue
+    }
+    const recTitle = rec.original_title?.trim() ?? ''
+    if (recTitle) {
+      const nt = normalizeForSearch(recTitle)
+      if (nt && impNormTitles.has(nt)) {
+        removeIds.push(rec.id)
+        continue
+      }
+    }
+    if (recTitle || rec.original_code?.trim()) {
+      const sk = sourceKey(rec.original_code ?? null, recTitle)
+      if (sk && impSourceKeys.has(sk)) {
+        removeIds.push(rec.id)
+      }
+    }
+  }
+  return removeIds
 }

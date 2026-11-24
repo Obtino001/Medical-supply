@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { suggestMapping, DEFAULT_OPTIONS } from './columns'
 import { buildRows } from './importBuild'
-import { buildCommitPayload, runMatching, runMatchingAsync } from './importPlan'
+import { buildCommitPayload, findSupersededRecordIds, runMatching, runMatchingAsync } from './importPlan'
 import {
   buildIndex,
   confidenceToMatchLevel,
@@ -240,5 +240,59 @@ describe('Feature 1 — Product Identification, Country Origin, Alias Reuse & Sy
     expect(payload.newProducts.map((n) => n.country_of_origin)).toEqual(['United Kingdom', 'Pakistan'])
     expect(payload.decisions.length).toBeGreaterThanOrEqual(2)
     expect(payload.decisions.every((d) => d.manufacturer === 'GlaxoSmithKline Pakistan (GSK)')).toBe(true)
+  })
+
+  it('5. Replaces old duplicate shop items on new survey import while keeping non-duplicates & other shops intact', () => {
+    const existing = [
+      // Same shop old matched item (matches by productId)
+      { id: 'r1', shop_id: 'shopA', product_id: 'p_panadol', original_title: 'PANADOL 500MG TAB', original_code: '01' },
+      // Same shop old unmatched item (matches by punctuation-normalized title)
+      { id: 'r2', shop_id: 'shopA', product_id: null, original_title: 'PARAXYL-CR-25. (CCL)', original_code: null },
+      // Same shop different strength — MUST NOT be treated as duplicate of ZOPENT 40MG
+      { id: 'r3', shop_id: 'shopA', product_id: 'p_zopent20', original_title: 'ZOPENT 20MG TAB', original_code: null },
+      // Same shop unrelated item not in new sheet — MUST stay untouched in 'duplicates' mode
+      { id: 'r4', shop_id: 'shopA', product_id: 'p_augmentin', original_title: 'AUGMENTIN 625MG TAB', original_code: '09' },
+      // Other shop carrying the exact same product — MUST NEVER be removed
+      { id: 'r5', shop_id: 'shopB', product_id: 'p_panadol', original_title: 'PANADOL 500MG TAB', original_code: '01' },
+      // Record just inserted by the new import job — MUST be excluded
+      { id: 'r_new', shop_id: 'shopA', product_id: 'p_panadol', original_title: 'PANADOL 500MG TAB', import_job_id: 'job_new' },
+    ]
+    const importedRows = [
+      { productId: 'p_panadol', title: 'Panadol 500mg', code: '01', sourceKey: 'code:01' },
+      { productId: null, title: 'PARAXYL CR 25 (CCL)', code: null, sourceKey: 'title:paraxyl cr 25 (ccl)' },
+      { productId: null, title: 'ZOPENT 40MG TAB', code: null, sourceKey: 'title:zopent 40mg tab' },
+    ]
+
+    expect(
+      findSupersededRecordIds({
+        existingRecords: existing,
+        shopId: 'shopA',
+        replaceMode: 'duplicates',
+        importedRows,
+        excludeJobId: 'job_new',
+      }),
+    ).toEqual(['r1', 'r2'])
+
+    // 'all' mode clears every prior item in shopA only (leaves shopB & job_new untouched)
+    expect(
+      findSupersededRecordIds({
+        existingRecords: existing,
+        shopId: 'shopA',
+        replaceMode: 'all',
+        importedRows,
+        excludeJobId: 'job_new',
+      }),
+    ).toEqual(['r1', 'r2', 'r3', 'r4'])
+
+    // 'none' mode removes nothing
+    expect(
+      findSupersededRecordIds({
+        existingRecords: existing,
+        shopId: 'shopA',
+        replaceMode: 'none',
+        importedRows,
+        excludeJobId: 'job_new',
+      }),
+    ).toEqual([])
   })
 })
