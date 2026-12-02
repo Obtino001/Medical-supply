@@ -1,28 +1,107 @@
 import { useState, type FormEvent } from 'react'
 import { Navigate } from 'react-router-dom'
-import { IconBrandMark, IconCheck, IconUsers } from '../components/icons'
+import { IconBrandMark, IconCheck, IconKey, IconUsers } from '../components/icons'
 import { PasswordInput } from '../components/PasswordFields'
-import { Button, Card, ErrorBox, Field, Input, Spinner, ThemeSelector } from '../components/ui'
+import { Button, Card, ErrorBox, Field, Input, Spinner, ThemeSelector, cx } from '../components/ui'
 import { useAuth } from '../lib/auth'
+import { validateOtpCode } from '../lib/password'
+
+const LAST_EMAIL_KEY = 'wpi:lastLoginEmail'
+
+type Mode = 'otp' | 'password' | 'forgot'
 
 export default function Login() {
-  const { session, loading, passwordRecovery, signIn, requestPasswordReset } = useAuth()
-  const [mode, setMode] = useState<'signin' | 'forgot'>('signin')
-  const [email, setEmail] = useState('')
+  const {
+    session,
+    loading,
+    passwordRecovery,
+    authCallbackError,
+    clearAuthCallbackError,
+    signIn,
+    signInWithOtp,
+    verifyEmailOtp,
+    requestPasswordReset,
+  } = useAuth()
+
+  const [mode, setMode] = useState<Mode>('otp')
+  const [email, setEmail] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_EMAIL_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [password, setPassword] = useState('')
-  const [err, setErr] = useState<string | null>(null)
+  const [otpCode, setOtpCode] = useState('')
+  const [otpSentTo, setOtpSentTo] = useState<string | null>(null)
   const [resetSentTo, setResetSentTo] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(authCallbackError)
   const [busy, setBusy] = useState(false)
 
   if (loading) return <Spinner />
   if (passwordRecovery) return <Navigate to="/reset-password" replace />
   if (session) return <Navigate to="/" replace />
 
-  const submitSignIn = async (e: FormEvent) => {
+  const rememberEmail = (clean: string) => {
+    try {
+      if (clean) localStorage.setItem(LAST_EMAIL_KEY, clean)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const switchMode = (nextMode: Mode) => {
+    setMode(nextMode)
+    setErr(null)
+    setResetSentTo(null)
+    clearAuthCallbackError()
+  }
+
+  const sendOtpOrLink = async (e: FormEvent) => {
     e.preventDefault()
+    const cleanEmail = email.trim()
+    if (!cleanEmail) {
+      setErr('Enter your account email address.')
+      return
+    }
+    rememberEmail(cleanEmail)
+    clearAuthCallbackError()
     setBusy(true)
     setErr(null)
-    const m = await signIn(email.trim(), password)
+    const m = await signInWithOtp(cleanEmail)
+    setBusy(false)
+    if (m) {
+      setErr(/signups not allowed/i.test(m) ? 'This email is not registered in this workspace yet.' : m)
+    } else {
+      setOtpSentTo(cleanEmail)
+      setOtpCode('')
+    }
+  }
+
+  const submitOtpCode = async (e: FormEvent) => {
+    e.preventDefault()
+    const targetEmail = (otpSentTo ?? email).trim()
+    const vErr = validateOtpCode(otpCode)
+    if (vErr) {
+      setErr(vErr)
+      return
+    }
+    clearAuthCallbackError()
+    setBusy(true)
+    setErr(null)
+    const m = await verifyEmailOtp(targetEmail, otpCode)
+    setBusy(false)
+    if (m) setErr(m)
+  }
+
+  const submitSignIn = async (e: FormEvent) => {
+    e.preventDefault()
+    const cleanEmail = email.trim()
+    rememberEmail(cleanEmail)
+    clearAuthCallbackError()
+    setBusy(true)
+    setErr(null)
+    const m = await signIn(cleanEmail, password)
     setBusy(false)
     if (m) setErr(m)
   }
@@ -34,6 +113,8 @@ export default function Login() {
       setErr('Enter your account email address.')
       return
     }
+    rememberEmail(cleanEmail)
+    clearAuthCallbackError()
     setBusy(true)
     setErr(null)
     setResetSentTo(null)
@@ -55,13 +136,98 @@ export default function Login() {
       </div>
 
       <Card className="p-6">
-        {mode === 'signin' ? (
+        {mode !== 'forgot' && (
+          <div className="mb-4 grid grid-cols-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-1">
+            <button
+              type="button"
+              onClick={() => switchMode('otp')}
+              className={cx(
+                'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                mode === 'otp'
+                  ? 'bg-[var(--bg-surface)] text-[var(--color-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              No password (Email)
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('password')}
+              className={cx(
+                'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                mode === 'password'
+                  ? 'bg-[var(--bg-surface)] text-[var(--color-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              Use password
+            </button>
+          </div>
+        )}
+
+        {mode === 'otp' && (
+          <div className="space-y-4">
+            <form onSubmit={sendOtpOrLink} className="space-y-3.5">
+              <div>
+                <h2 className="text-base font-medium text-[var(--text-primary)]">Sign in without password</h2>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Enter your workspace email once — sign in via email link or 6-digit code and stay signed in on this device.
+                </p>
+              </div>
+              <Field label="Email address">
+                <Input
+                  type="email"
+                  autoComplete="email"
+                  placeholder="devyasir001@gmail.com"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </Field>
+              {err && !otpSentTo && <ErrorBox>{err}</ErrorBox>}
+              <Button type="submit" disabled={busy} className="w-full">
+                {busy && !otpSentTo
+                  ? 'Sending…'
+                  : otpSentTo
+                    ? 'Resend sign-in link / code'
+                    : 'Send sign-in link / code'}
+              </Button>
+            </form>
+
+            {otpSentTo && (
+              <form onSubmit={submitOtpCode} className="space-y-3 border-t border-[var(--border-default)] pt-4">
+                <div className="flex items-start gap-2 rounded-lg border border-[var(--color-best-border)] bg-[var(--color-best-bg)] p-3 text-xs text-[var(--color-best)]">
+                  <IconCheck size={16} className="mt-0.5 shrink-0" />
+                  <div>
+                    Email sent to <b className="font-semibold">{otpSentTo}</b>. Click the sign-in link in your inbox once — OR enter the 6-digit code below if shown in the email.
+                  </div>
+                </div>
+                <Field label="6-digit email code (optional if using link)" hint="Only needed if typing a code instead of clicking the link">
+                  <Input
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="123456"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                  />
+                </Field>
+                {err && <ErrorBox>{err}</ErrorBox>}
+                <Button type="submit" disabled={busy || !otpCode.trim()} className="w-full">
+                  <IconKey size={15} />
+                  <span>{busy ? 'Verifying…' : 'Verify code & sign in'}</span>
+                </Button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {mode === 'password' && (
           <form onSubmit={submitSignIn} className="space-y-4">
             <Field label="Email address">
               <Input
                 type="email"
                 autoComplete="username"
-                placeholder="name@business.com"
+                placeholder="devyasir001@gmail.com"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -74,11 +240,7 @@ export default function Login() {
                 </label>
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('forgot')
-                    setErr(null)
-                    setResetSentTo(null)
-                  }}
+                  onClick={() => switchMode('forgot')}
                   className="text-xs font-medium text-[var(--color-primary)] hover:underline"
                 >
                   Forgot password?
@@ -98,7 +260,9 @@ export default function Login() {
               {busy ? 'Signing in…' : 'Sign in to workspace'}
             </Button>
           </form>
-        ) : (
+        )}
+
+        {mode === 'forgot' && (
           <form onSubmit={submitReset} className="space-y-4">
             <div>
               <h2 className="text-base font-medium text-[var(--text-primary)]">Reset your password</h2>
@@ -121,8 +285,7 @@ export default function Login() {
               <div className="flex items-start gap-2 rounded-lg border border-[var(--color-best-border)] bg-[var(--color-best-bg)] p-3 text-xs text-[var(--color-best)]">
                 <IconCheck size={16} className="mt-0.5 shrink-0" />
                 <div>
-                  Password reset link sent to <b className="font-semibold">{resetSentTo}</b>. Check your inbox and Spam folder.
-                  If emails are not enabled on your Supabase project, an admin can also set a new password in Supabase Dashboard → Authentication → Users.
+                  Password reset link sent to <b className="font-semibold">{resetSentTo}</b>. Check your inbox and Spam folder, and open it once.
                 </div>
               </div>
             )}
@@ -135,11 +298,7 @@ export default function Login() {
                 variant="secondary"
                 disabled={busy}
                 className="w-full"
-                onClick={() => {
-                  setMode('signin')
-                  setErr(null)
-                  setResetSentTo(null)
-                }}
+                onClick={() => switchMode('otp')}
               >
                 Back to sign in
               </Button>
@@ -149,7 +308,7 @@ export default function Login() {
 
         <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
           <IconUsers size={16} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
-          <span>Sign in with your personal partner account. Both partners share the same shops, products, price lists, and wishlist in real time.</span>
+          <span>Sign in with your partner email once — your browser stays signed in so you do not need to re-enter passwords.</span>
         </div>
       </Card>
     </div>

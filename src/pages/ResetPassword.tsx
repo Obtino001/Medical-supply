@@ -1,14 +1,36 @@
+import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { IconBrandMark, IconKey } from '../components/icons'
+import { IconBrandMark, IconCheck, IconKey } from '../components/icons'
 import { UpdatePasswordForm } from '../components/PasswordFields'
-import { Button, Card, Spinner, ThemeSelector } from '../components/ui'
+import { Button, Card, ErrorBox, Field, Input, Spinner, ThemeSelector } from '../components/ui'
 import { useAuth } from '../lib/auth'
 
 export default function ResetPassword() {
-  const { loading, session, email, clearPasswordRecovery } = useAuth()
+  const { loading, session, email, authCallbackError, clearAuthCallbackError, clearPasswordRecovery, requestPasswordReset } = useAuth()
   const nav = useNavigate()
+  const [resetEmail, setResetEmail] = useState('')
+  const [err, setErr] = useState<string | null>(authCallbackError)
+  const [sentTo, setSentTo] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
   if (loading) return <Spinner />
+
+  const sendFreshLink = async (e: FormEvent) => {
+    e.preventDefault()
+    const clean = resetEmail.trim()
+    if (!clean) {
+      setErr('Enter your account email address.')
+      return
+    }
+    clearAuthCallbackError()
+    setBusy(true)
+    setErr(null)
+    setSentTo(null)
+    const m = await requestPasswordReset(clean)
+    setBusy(false)
+    if (m) setErr(m)
+    else setSentTo(clean)
+  }
 
   return (
     <div className="mx-auto flex min-h-full max-w-md flex-col justify-center px-4 py-10">
@@ -48,19 +70,41 @@ export default function ResetPassword() {
             </div>
           </>
         ) : (
-          <div className="space-y-3 text-center">
-            <h2 className="text-base font-medium text-[var(--text-primary)]">Reset link needed or expired</h2>
-            <p className="text-sm text-[var(--text-secondary)]">
-              Open this page directly from the password reset email link sent to your inbox, or request a fresh link from the sign-in screen.
-            </p>
-            <div className="pt-1">
-              <Link to="/login">
-                <Button className="w-full" onClick={() => clearPasswordRecovery()}>
-                  Go to sign in &amp; reset password
+          <form onSubmit={sendFreshLink} className="space-y-3.5">
+            <div>
+              <h2 className="text-base font-medium text-[var(--text-primary)]">Reset link needed or expired</h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Request a fresh reset link below, then open the link once from your email.
+              </p>
+            </div>
+            <Field label="Email address">
+              <Input
+                type="email"
+                autoComplete="email"
+                placeholder="devyasir001@gmail.com"
+                required
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+              />
+            </Field>
+            {err && <ErrorBox>{err}</ErrorBox>}
+            {sentTo && (
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--color-best-border)] bg-[var(--color-best-bg)] p-3 text-xs text-[var(--color-best)]">
+                <IconCheck size={16} className="mt-0.5 shrink-0" />
+                <span>Fresh reset link sent to {sentTo}. Open the email link once cleanly.</span>
+              </div>
+            )}
+            <div className="flex flex-col gap-2 pt-1">
+              <Button type="submit" disabled={busy} className="w-full">
+                {busy ? 'Sending link…' : 'Send fresh reset link'}
+              </Button>
+              <Link to="/login" onClick={() => { clearPasswordRecovery(); clearAuthCallbackError() }}>
+                <Button type="button" variant="secondary" className="w-full">
+                  Back to sign in
                 </Button>
               </Link>
             </div>
-          </div>
+          </form>
         )}
       </Card>
     </div>

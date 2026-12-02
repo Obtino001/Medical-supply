@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { getResetRedirectUrl, hasRecoveryParams } from './password'
+import { getLoginRedirectUrl, getResetRedirectUrl, hasRecoveryParams, normalizeOtpCode, parseAuthCallbackError } from './password'
 import { supabase } from './supabase'
 import type { Role } from './types'
 
@@ -14,8 +14,12 @@ interface AuthState {
   noWorkspace: boolean
   isAdmin: boolean
   passwordRecovery: boolean
+  authCallbackError: string | null
   clearPasswordRecovery: () => void
+  clearAuthCallbackError: () => void
   signIn: (email: string, password: string) => Promise<string | null>
+  signInWithOtp: (email: string) => Promise<string | null>
+  verifyEmailOtp: (email: string, token: string) => Promise<string | null>
   signOut: () => Promise<void>
   requestPasswordReset: (email: string) => Promise<string | null>
   updatePassword: (newPassword: string) => Promise<string | null>
@@ -33,6 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [passwordRecovery, setPasswordRecovery] = useState(() =>
     typeof window !== 'undefined' ? hasRecoveryParams(window.location) : false,
   )
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? (parseAuthCallbackError(window.location)?.message ?? null) : null,
+  )
 
   const loadMembership = useCallback(async (s: Session | null) => {
     if (!s) { setRole(null); setWorkspaceId(null); setNoWorkspace(false); return }
@@ -47,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(async ({ data }) => {
       if (!alive) return
       currentUserId = data.session?.user.id ?? null
+      if (data.session) setAuthCallbackError(null)
       setSession(data.session)
       await loadMembership(data.session)
       if (alive) setLoading(false)
@@ -57,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false)
       }
+      if (s) setAuthCallbackError(null)
       const nextUserId = s?.user.id ?? null
       const userChanged = nextUserId !== currentUserId
       currentUserId = nextUserId
@@ -72,13 +81,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadMembership])
 
   const value: AuthState = {
-    loading, session, role, workspaceId, noWorkspace, passwordRecovery,
+    loading, session, role, workspaceId, noWorkspace, passwordRecovery, authCallbackError,
     userId: session?.user.id ?? null,
     email: session?.user.email ?? null,
     isAdmin: role === 'admin',
     clearPasswordRecovery: () => setPasswordRecovery(false),
+    clearAuthCallbackError: () => setAuthCallbackError(null),
     signIn: async (email, password) => {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
+      return error ? error.message : null
+    },
+    signInWithOtp: async (email) => {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: email.trim(),
+        options: {
+          shouldCreateUser: false,
+          emailRedirectTo: getLoginRedirectUrl(window.location.origin),
+        },
+      })
+      return error ? error.message : null
+    },
+    verifyEmailOtp: async (email, token) => {
+      const { error } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: normalizeOtpCode(token),
+        type: 'email',
+      })
       return error ? error.message : null
     },
     signOut: async () => {
