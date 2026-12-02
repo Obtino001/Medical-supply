@@ -7,7 +7,7 @@ import { supabase } from '../lib/supabase'
 import { useTheme } from '../lib/theme'
 
 export default function Settings() {
-  const { isAdmin, email, role, userId, workspaceId } = useAuth()
+  const { isAdmin, email, role, userId, workspaceId, session, directAccess } = useAuth()
   const { members, settings, policy, reload } = useData()
   const { mode, resolved } = useTheme()
   const toast = useToast()
@@ -58,42 +58,53 @@ export default function Settings() {
         </div>
       </Card>
 
-      <Card className="space-y-3">
-        <div>
-          <h2 className="text-base font-medium text-[var(--text-primary)]">Change your password</h2>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Update the password for <b className="font-medium text-[var(--text-primary)]">{email}</b> without leaving your workspace.
-          </p>
-        </div>
-        <UpdatePasswordForm submitLabel="Update password" onSuccess={() => toast('ok', 'Password updated')} />
-      </Card>
+      {session && !directAccess && (
+        <Card className="space-y-3">
+          <div>
+            <h2 className="text-base font-medium text-[var(--text-primary)]">Change your password</h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Update the password for <b className="font-medium text-[var(--text-primary)]">{email}</b> without leaving your workspace.
+            </p>
+          </div>
+          <UpdatePasswordForm submitLabel="Update password" onSuccess={() => toast('ok', 'Password updated')} />
+        </Card>
+      )}
 
       <Card>
         <h2 className="mb-1.5 text-base font-medium text-[var(--text-primary)]">Hafsa Medicose Workspace</h2>
-        <p className="mb-3 text-sm text-[var(--text-secondary)]">
-          Both partner accounts share real-time access to Hafsa Medicose shops, products, prices, wishlist and match decisions. You are signed in as{' '}
-          <b className="font-medium text-[var(--text-primary)]">{email}</b> ({role}).
-        </p>
-        <div className="space-y-2">
-          {members.map((m) => (
-            <div key={m.user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5">
-              <div>
-                <b className="font-medium text-[var(--text-primary)]">{m.email}</b> {m.user_id === userId && <Badge tone="blue">you</Badge>}
-              </div>
-              {isAdmin && m.user_id !== userId ? (
-                <Select className="!w-auto" value={m.role} onChange={(e) => void setRole(m.user_id, e.target.value)}>
-                  <option value="admin">Admin</option>
-                  <option value="partner">Partner</option>
-                </Select>
-              ) : (
-                <Badge tone={m.role === 'admin' ? 'blue' : 'slate'}>{m.role}</Badge>
-              )}
+        {directAccess || !session ? (
+          <p className="text-sm text-[var(--text-secondary)]">
+            Running in <b className="font-medium text-[var(--text-primary)]">Direct Open Workspace</b> mode — no login or password required.
+            Both desktop and mobile devices open straight into the shared Hafsa Medicose catalog, suppliers, comparisons, and purchase orders.
+          </p>
+        ) : (
+          <>
+            <p className="mb-3 text-sm text-[var(--text-secondary)]">
+              Both partner accounts share real-time access to Hafsa Medicose shops, products, prices, wishlist and match decisions. You are signed in as{' '}
+              <b className="font-medium text-[var(--text-primary)]">{email}</b> ({role}).
+            </p>
+            <div className="space-y-2">
+              {members.map((m) => (
+                <div key={m.user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5">
+                  <div>
+                    <b className="font-medium text-[var(--text-primary)]">{m.email}</b> {m.user_id === userId && <Badge tone="blue">you</Badge>}
+                  </div>
+                  {isAdmin && m.user_id !== userId ? (
+                    <Select className="!w-auto" value={m.role} onChange={(e) => void setRole(m.user_id, e.target.value)}>
+                      <option value="admin">Admin</option>
+                      <option value="partner">Partner</option>
+                    </Select>
+                  ) : (
+                    <Badge tone={m.role === 'admin' ? 'blue' : 'slate'}>{m.role}</Badge>
+                  )}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <p className="mt-2.5 text-xs text-[var(--text-secondary)]">
-          To add your partner: Supabase dashboard → Authentication → Users → Add user (set email + password, tick “Auto confirm”). They are joined to this workspace automatically as Partner. Public sign-up must stay disabled. The workspace is capped at 2 members. See docs/SETUP.md.
-        </p>
+            <p className="mt-2.5 text-xs text-[var(--text-secondary)]">
+              To add your partner: Supabase dashboard → Authentication → Users → Add user (set email + password, tick “Auto confirm”). They are joined to this workspace automatically as Partner. Public sign-up must stay disabled. The workspace is capped at 2 members. See docs/SETUP.md.
+            </p>
+          </>
+        )}
       </Card>
 
       <Card className="space-y-3">

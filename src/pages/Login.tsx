@@ -13,6 +13,7 @@ type Mode = 'otp' | 'password' | 'forgot'
 export default function Login() {
   const {
     session,
+    workspaceId,
     loading,
     passwordRecovery,
     authCallbackError,
@@ -40,7 +41,7 @@ export default function Login() {
 
   if (loading) return <Spinner />
   if (passwordRecovery) return <Navigate to="/reset-password" replace />
-  if (session) return <Navigate to="/" replace />
+  if (workspaceId || session) return <Navigate to="/" replace />
 
   const rememberEmail = (clean: string) => {
     try {

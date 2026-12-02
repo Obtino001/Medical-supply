@@ -1,5 +1,5 @@
 import { useState, type ComponentType } from 'react'
-import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import {
   IconAlert,
   IconBrandMark,
@@ -84,7 +84,7 @@ const BOTTOM: { to: string; label: string; end?: boolean; icon: ComponentType<Ic
 ]
 
 function Shell() {
-  const { email, role, signOut } = useAuth()
+  const { email, role, session, directAccess, signOut } = useAuth()
   const { loading, syncing, error, reload, review, purchaseOrders } = useData()
   const [more, setMore] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -172,8 +172,12 @@ function Shell() {
           <div className="flex items-center gap-2.5 rounded-lg bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
             <IconUsers size={16} className="shrink-0 text-[var(--color-primary)]" />
             <div className="min-w-0 flex-1">
-              <div className="truncate font-medium text-[var(--text-primary)]">{email}</div>
-              <div className="capitalize text-[11px] text-[var(--text-secondary)]">Shared workspace · {role}</div>
+              <div className="truncate font-medium text-[var(--text-primary)]">
+                {email && !directAccess ? email : 'Hafsa Medicose'}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {directAccess || !session ? 'Direct open workspace' : `Shared workspace · ${role}`}
+              </div>
             </div>
           </div>
         </div>
@@ -204,19 +208,23 @@ function Shell() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <div className="hidden items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-secondary)] md:flex">
-              <span className="max-w-40 truncate font-medium text-[var(--text-primary)]">{email}</span>
-              <Badge tone={role === 'admin' ? 'blue' : 'slate'}>{role}</Badge>
-            </div>
+            {session && !directAccess && email && (
+              <div className="hidden items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-secondary)] md:flex">
+                <span className="max-w-40 truncate font-medium text-[var(--text-primary)]">{email}</span>
+                {role && <Badge tone={role === 'admin' ? 'blue' : 'slate'}>{role}</Badge>}
+              </div>
+            )}
             <ThemeToggleButton />
-            <Button variant="secondary" small onClick={() => void doReload()} disabled={refreshing} title="Sync partner changes">
+            <Button variant="secondary" small onClick={() => void doReload()} disabled={refreshing} title="Sync workspace changes">
               <IconRefresh size={15} className={cx('text-[var(--color-primary)]', (refreshing || syncing) && 'animate-spin')} />
               <span className="hidden sm:inline">{syncing && !refreshing ? 'Syncing…' : 'Refresh'}</span>
             </Button>
-            <Button variant="ghost" small onClick={() => void signOut()} title="Sign out">
-              <IconLogOut size={15} />
-              <span className="hidden sm:inline">Sign out</span>
-            </Button>
+            {session && !directAccess && (
+              <Button variant="ghost" small onClick={() => void signOut()} title="Sign out">
+                <IconLogOut size={15} />
+                <span className="hidden sm:inline">Sign out</span>
+              </Button>
+            )}
           </div>
         </header>
 
@@ -303,7 +311,9 @@ function Shell() {
                 <IconBrandMark size={24} />
                 <div>
                   <div className="text-sm font-semibold text-[var(--text-primary)]">Hafsa Medicose</div>
-                  <div className="text-xs text-[var(--text-secondary)]">Wholesale Price Intelligence · {email}</div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {directAccess || !session ? 'Direct open workspace' : `Wholesale Price Intelligence · ${email}`}
+                  </div>
                 </div>
               </div>
               <button
@@ -360,23 +370,54 @@ function Shell() {
 }
 
 function Guard() {
-  const { loading, session, noWorkspace, passwordRecovery, signOut } = useAuth()
+  const { loading, workspaceId, noWorkspace, needsOpenAccessSql, passwordRecovery, retryWorkspace, signOut } = useAuth()
   if (loading) return <Spinner />
   if (passwordRecovery) return <Navigate to="/reset-password" replace />
-  if (!session) return <Navigate to="/login" replace />
-  if (noWorkspace) {
+  if (needsOpenAccessSql && !workspaceId) {
+    return (
+      <div className="mx-auto flex min-h-full max-w-lg flex-col justify-center p-6">
+        <div className="space-y-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <div className="flex items-center gap-2.5">
+            <IconBrandMark size={28} />
+            <div>
+              <h1 className="text-lg font-semibold text-[var(--text-primary)]">Hafsa Medicose — Open Workspace Setup</h1>
+              <p className="text-xs text-[var(--text-secondary)]">One-time Supabase SQL update needed to open without login or password</p>
+            </div>
+          </div>
+          <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+            Run <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--text-primary)]">supabase/migrations/0006_direct_open_workspace.sql</code> in{' '}
+            <b className="font-medium text-[var(--text-primary)]">Supabase Dashboard → SQL Editor</b>, then click Retry below.
+          </p>
+          <div className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3 text-xs text-[var(--color-warning-text)]">
+            Note: Removing login means anyone with your app URL can open and edit workspace data directly.
+          </div>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button onClick={() => void retryWorkspace()}>
+              <IconRefresh size={15} />
+              <span>Retry connection</span>
+            </Button>
+            <Link to="/login">
+              <Button variant="secondary">Use email / password login instead</Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+  if (noWorkspace && !workspaceId) {
     return (
       <div className="mx-auto flex min-h-full max-w-md flex-col justify-center p-6">
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
           <h1 className="text-lg font-medium text-[var(--text-primary)]">No workspace access</h1>
           <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-            This account is not linked to the shared business workspace yet. Ask the workspace administrator to add your account in Supabase.
+            This account is not linked to a workspace yet. Run <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-xs">0006_direct_open_workspace.sql</code> or add the user in Supabase.
           </p>
           <Button className="mt-5 w-full" onClick={() => void signOut()}>Sign out</Button>
         </div>
       </div>
     )
   }
+  if (!workspaceId) return <Navigate to="/login" replace />
   return (
     <DataProvider>
       <Shell />
