@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { UpdatePasswordForm } from '../components/PasswordFields'
 import { Badge, Button, Card, Field, PageHeader, Select, ThemeSelector, fmtDate, useToast } from '../components/ui'
 import { useAuth } from '../lib/auth'
 import { useData } from '../lib/data'
@@ -55,6 +56,16 @@ export default function Settings() {
           </div>
           <ThemeSelector />
         </div>
+      </Card>
+
+      <Card className="space-y-3">
+        <div>
+          <h2 className="text-base font-medium text-[var(--text-primary)]">Change your password</h2>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            Update the password for <b className="font-medium text-[var(--text-primary)]">{email}</b> without leaving your workspace.
+          </p>
+        </div>
+        <UpdatePasswordForm submitLabel="Update password" onSuccess={() => toast('ok', 'Password updated')} />
       </Card>
 
       <Card>

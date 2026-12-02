@@ -41,6 +41,7 @@ import Opportunities from './pages/Opportunities'
 import Orders from './pages/Orders'
 import ProductDetail from './pages/ProductDetail'
 import Products from './pages/Products'
+import ResetPassword from './pages/ResetPassword'
 import Review from './pages/Review'
 import Settings from './pages/Settings'
 import ShopDetail from './pages/ShopDetail'
@@ -359,8 +360,9 @@ function Shell() {
 }
 
 function Guard() {
-  const { loading, session, noWorkspace, signOut } = useAuth()
+  const { loading, session, noWorkspace, passwordRecovery, signOut } = useAuth()
   if (loading) return <Spinner />
+  if (passwordRecovery) return <Navigate to="/reset-password" replace />
   if (!session) return <Navigate to="/login" replace />
   if (noWorkspace) {
     return (
@@ -404,6 +406,7 @@ export default function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
             <Route element={<Guard />}>
               <Route path="/" element={<Dashboard />} />
               <Route path="/shops" element={<Shops />} />
