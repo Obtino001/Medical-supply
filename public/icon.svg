@@ -1,1 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#1A73E8"/><text x="256" y="330" font-family="Roboto,Arial,sans-serif" font-size="240" font-weight="700" fill="#fff" text-anchor="middle">Rs</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="hm-bg" x1="32" y1="24" x2="480" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#155EEF"/>
+      <stop offset="55%" stop-color="#1A73E8"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <radialGradient id="hm-glow" cx="0.28" cy="0.22" r="0.72">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hm-accent" x1="176" y1="306" x2="342" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#155EEF"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#hm-bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#hm-glow)"/>
+  <rect x="19" y="19" width="474" height="474" rx="109" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+
+  <!-- Soft shadow behind medical cross -->
+  <path
+    d="M232 114H280C300 114 316 130 316 150V204H370C390 204 406 220 406 240V288C406 308 390 324 370 324H316V378C316 398 300 414 280 414H232C212 414 196 398 196 378V324H142C122 324 106 308 106 288V240C106 220 122 204 142 204H196V150C196 130 212 114 232 114Z"
+    fill="#0B2E6B"
+    fill-opacity="0.22"
+  />
+
+  <!-- Crisp Pharmacy Cross -->
+  <path
+    d="M232 106H280C300 106 316 122 316 142V196H370C390 196 406 212 406 232V280C406 300 390 316 370 316H316V370C316 390 300 406 280 406H232C212 406 196 390 196 370V316H142C122 316 106 300 106 280V232C106 212 122 196 142 196H196V142C196 122 212 106 232 106Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Verified Wholesale Price Check Inside Cross -->
+  <path
+    d="M174 260L228 312L342 200"
+    stroke="url(#hm-accent)"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
